@@ -1,91 +1,102 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -e
 
-# Claude Code Unlimited Installer v2
-# 1M context: ingest everything, edit from line numbers, never re-read
+INSTALL_DIR="${CCU_INSTALL_DIR:-${HOME:?HOME must be set}/.claude/ccu}"
+SETTINGS_FILE="${CLAUDE_SETTINGS_FILE:-${HOME:?HOME must be set}/.claude/settings.json}"
+REPO_BASE="${CCU_REPO_BASE:-https://raw.githubusercontent.com/krushr1/claude-code-unlimited/main}"
+SCRIPTS="ccu-ingest.sh smart-read.sh cache-startup.sh"
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-echo "====================================="
-echo " Claude Code Unlimited v2 Installer"
-echo "====================================="
-echo ""
-echo "This will install:"
-echo "  * Full project ingestion (ccu-ingest.sh)"
-echo "  * Smart file reading (no token limits)"
-echo "  * Parallel chunk processing"
-echo "  * RAM disk caching"
-echo "  * Read tool interceptor (disabled by default for 1M context)"
-echo ""
-echo "Installation directory: ~/.claude/cache"
-echo ""
+mkdir -p "$INSTALL_DIR" "$(dirname "$SETTINGS_FILE")"
 
-command -v jq >/dev/null 2>&1 || { echo "[!] jq is required but not installed. Install it first."; exit 1; }
-
-REPO_BASE="https://raw.githubusercontent.com/krushr1/claude-code-unlimited/main"
-
-echo "[*] Creating directories..."
-mkdir -p ~/.claude/cache
-mkdir -p ~/.claude/hooks
-
-for script in ccu-ingest.sh smart-read.sh quantum-read.sh cache-startup.sh cache-live.sh; do
-    echo "[*] Downloading $script..."
-    command -v curl >/dev/null 2>&1 && curl -sL "$REPO_BASE/$script" -o ~/.claude/cache/$script
-    chmod +x ~/.claude/cache/$script
+for script in $SCRIPTS; do
+    if [ -f "$SOURCE_DIR/$script" ]; then
+        cp "$SOURCE_DIR/$script" "$INSTALL_DIR/$script"
+    else
+        if ! command -v curl >/dev/null 2>&1; then
+            echo "curl is required to download $script." >&2
+            exit 1
+        fi
+        curl -fsSL "$REPO_BASE/$script" -o "$INSTALL_DIR/$script"
+    fi
+    chmod 755 "$INSTALL_DIR/$script"
 done
 
-echo "[*] Downloading Read tool interceptor..."
-command -v curl >/dev/null 2>&1 && curl -sL "$REPO_BASE/hooks/smart-read-interceptor.sh" -o ~/.claude/hooks/smart-read-interceptor.sh
-chmod +x ~/.claude/hooks/smart-read-interceptor.sh
-
-if [ -f ~/.claude/settings.json ]; then
-    echo "[*] Backing up existing settings.json..."
-    cp ~/.claude/settings.json ~/.claude/settings.json.backup.20260315-135724
-
-    if grep -q "SessionStart\|PreToolUse" ~/.claude/settings.json; then
-        echo "[!] Hooks already configured in settings.json"
-        echo "[!] Add these hooks manually if not present:"
-        echo ""
-        echo "  SessionStart hook (auto-ingest):"
-        echo '    { "type": "command", "command": "~/.claude/cache/ccu-ingest.sh" }'
-        echo ""
-        echo "  PreToolUse Read hook (interceptor, disabled by default):"
-        echo '    { "matcher": "Read", "hooks": [{ "type": "command", "command": "~/.claude/hooks/smart-read-interceptor.sh" }] }'
-    else
-        echo "[!] Please manually add hooks to settings.json — see CLAUDE.md for the JSON snippet"
-    fi
-else
-    echo "[*] Creating new settings.json with hook configuration..."
-    python3 -c "
-import json, pathlib
-cfg = {
-    \"hooks\": {
-        \"SessionStart\": [{\"type\": \"command\", \"command\": \"~/.claude/cache/ccu-ingest.sh\"}],
-        \"PreToolUse\": [{\"matcher\": \"Read\", \"hooks\": [{\"type\": \"command\", \"command\": \"~/.claude/hooks/smart-read-interceptor.sh\"}]}]
-    }
-}
-pathlib.Path.home().joinpath('.claude', 'settings.json').write_text(json.dumps(cfg, indent=2))
-"
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Python 3 is needed to safely merge the SessionStart hook into settings." >&2
+    echo "Scripts are installed in: $INSTALL_DIR" >&2
+    echo "Add the hook configuration shown in the README manually." >&2
+    exit 1
 fi
 
-echo ""
-echo "[*] Verifying installation..."
-ok=true
-for f in ~/.claude/cache/ccu-ingest.sh ~/.claude/cache/smart-read.sh ~/.claude/cache/quantum-read.sh ~/.claude/cache/cache-startup.sh ~/.claude/cache/cache-live.sh ~/.claude/hooks/smart-read-interceptor.sh; do
-    [ ! -f "$f" ] && { echo "[!] Missing: $f"; ok=false; }
-done
-$ok && echo "[OK] All files installed successfully!" || { echo "[!] Some files missing"; exit 1; }
+python3 - "$SETTINGS_FILE" "$INSTALL_DIR/ccu-ingest.sh" <<'PY'
+import json
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+from datetime import datetime
 
-echo ""
-echo "====================================="
-echo " Installation Complete!"
-echo "====================================="
-echo ""
-echo "v2 workflow (1M context):"
-echo "  1. Start a new Claude Code session"
-echo "  2. CCU auto-ingests your project with line numbers"
-echo "  3. Edit directly from context — no re-reads needed"
-echo ""
-echo "Manual ingest:  ~/.claude/cache/ccu-ingest.sh"
-echo "RAM disk cache: ~/.claude/cache/cache-startup.sh start"
-echo "Live cache:     ~/.claude/cache/cache-live.sh start"
-echo ""
-echo "Add the CLAUDE.md snippet to your project for best results."
-echo "See: CLAUDE.md in the repo for the full snippet."
+settings_path, script_path = sys.argv[1:]
+settings = {}
+if os.path.exists(settings_path):
+    with open(settings_path, encoding="utf-8") as settings_file:
+        settings = json.load(settings_file)
+    if not isinstance(settings, dict):
+        raise SystemExit(f"Settings must contain a JSON object: {settings_path}")
+
+hooks = settings.setdefault("hooks", {})
+if not isinstance(hooks, dict):
+    raise SystemExit(f"'hooks' must be a JSON object in {settings_path}")
+session_start = hooks.setdefault("SessionStart", [])
+if not isinstance(session_start, list):
+    raise SystemExit(f"'hooks.SessionStart' must be a JSON array in {settings_path}")
+
+command = "bash " + shlex.quote(script_path)
+handler = {"type": "command", "command": command}
+entry = {"hooks": [handler]}
+already_configured = any(
+    isinstance(group, dict)
+    and any(
+        isinstance(existing, dict)
+        and existing.get("type") == "command"
+        and existing.get("command") == command
+        for existing in group.get("hooks", [])
+    )
+    for group in session_start
+)
+
+if not already_configured:
+    session_start.append(entry)
+    if os.path.exists(settings_path):
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_path = f"{settings_path}.backup.{stamp}"
+        shutil.copy2(settings_path, backup_path)
+        print(f"Backed up existing settings to {backup_path}")
+
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=".settings.", suffix=".tmp", dir=os.path.dirname(settings_path)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(settings, output, indent=2)
+            output.write("\n")
+        os.replace(temporary_path, settings_path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
+    print("Added CCU to the SessionStart hooks.")
+else:
+    print("CCU SessionStart hook is already configured.")
+PY
+
+echo
+echo "Claude Code Unlimited is installed in: $INSTALL_DIR"
+echo "Ingest cache: ${CCU_CACHE_ROOT:-$HOME/.claude/cache/ccu}"
+echo
+echo "The SessionStart hook is configured in: $SETTINGS_FILE"
+echo "Start or resume a Claude Code session inside a git project to load its tracked text files."
+echo "Manual ingest: $INSTALL_DIR/ccu-ingest.sh"
+echo "Smart reader:  $INSTALL_DIR/smart-read.sh --help"
+echo "Cache tools:   $INSTALL_DIR/cache-startup.sh [status|path|clear]"

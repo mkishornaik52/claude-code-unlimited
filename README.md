@@ -1,156 +1,52 @@
-```
- ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗     ██████╗ ██████╗ ██████╗ ███████╗
-██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝    ██╔════╝██╔═══██╗██╔══██╗██╔════╝
-██║     ██║     ███████║██║   ██║██║  ██║█████╗      ██║     ██║   ██║██║  ██║█████╗  
-██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝      ██║     ██║   ██║██║  ██║██╔══╝  
-╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗    ╚██████╗╚██████╔╝██████╔╝███████╗
- ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝     ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
-                                                                                         
-██╗   ██╗███╗   ██╗██╗     ██╗███╗   ███╗██╗████████╗███████╗██████╗                   
-██║   ██║████╗  ██║██║     ██║████╗ ████║██║╚══██╔══╝██╔════╝██╔══██╗                  
-██║   ██║██╔██╗ ██║██║     ██║██╔████╔██║██║   ██║   █████╗  ██║  ██║                  
-██║   ██║██║╚██╗██║██║     ██║██║╚██╔╝██║██║   ██║   ██╔══╝  ██║  ██║                  
-╚██████╔╝██║ ╚████║███████╗██║██║ ╚═╝ ██║██║   ██║   ███████╗██████╔╝                  
- ╚═════╝ ╚═╝  ╚═══╝╚══════╝╚═╝╚═╝     ╚═╝╚═╝   ╚═╝   ╚══════╝╚═════╝                   
-```
+# Claude Code Unlimited
 
-### v2: Built for the 1M token context window
+Load a project's git-tracked text files into Claude Code at session start, with
+stable `path:line: content` references. CCU prioritizes project instructions and
+entry points, followed by recently changed files. Binary files and common
+generated/vendor directories are skipped.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/krushr1/claude-code-unlimited)
+## Requirements
 
-## What is this?
+- macOS or Linux
+- Bash, Git, and `file` (available by default on both platforms)
+- Python 3 for the installer to safely update Claude Code settings
+- `curl` only for the one-line remote installer
 
-A project ingestion and caching system for Claude Code that takes full advantage of the 1M token context window.
+## Install
 
-**v1** worked around the 25k token Read limit by chunking and intercepting.  
-**v2** flips the model: ingest your entire codebase once at session start, then never read again.
+From a clone:
 
-![Claude Code Unlimited Demo](images/claude-code-read.png)
-
-## The idea
-
-```
-OLD WAY (v1):  Read file → hit 25k limit → chunk → re-read → edit → re-read → edit
-NEW WAY (v2):  Ingest everything → edit directly from context → done
-```
-
-Claude Opus and Sonnet now have 1M token context. That's enough to hold most codebases entirely in memory. CCU v2 ingests your project's source files with line numbers at session start, so Claude can edit directly without ever re-reading a file.
-
-## How it works
-
-1. **`ccu-ingest.sh`** runs at session start (via hook or manually)
-2. It collects all git-tracked files, skipping binaries and vendor dirs
-3. Extracts a symbol index (functions, classes, exports) with `file:line` refs
-4. Scores files by git hotness — recently changed files load first
-5. Outputs every file as `path:linenum: content` into a single context file
-6. Stops at the 800k token budget, lists remaining files for manual access
-7. Claude reads this once. Every file is now in context with line numbers.
-8. Edits use `old_lines: "45-52"` — no re-reads needed.
-
-### Architecture
-
-```
-Session Start
-     │
-     ▼
-┌──────────────┐
-│ ccu-ingest   │ ── git ls-files → filter → score by hotness
-└──────┬───────┘
-       │
-       ▼
-┌──────────────┐
-│ Context File │ ── ~/.claude/cache/ccu-context.txt
-│              │    path:1: first line
-│              │    path:2: second line
-│              │    ...up to 800k tokens
-└──────┬───────┘
-       │
-       ▼
-┌──────────────┐
-│ Claude reads │ ── one Read call, entire project in context
-│ once         │
-└──────┬───────┘
-       │
-       ▼
-┌──────────────┐
-│ Edit with    │ ── old_lines: "45-52", new: "fixed code"
-│ line numbers │    zero re-reads for the rest of the session
-└──────────────┘
-```
-
-## Installation
-
-### Quick Install
-```bash
-curl -sL https://raw.githubusercontent.com/krushr1/claude-code-unlimited/main/install.sh | bash
-```
-
-### Manual Install
 ```bash
 git clone https://github.com/krushr1/claude-code-unlimited.git
 cd claude-code-unlimited
 ./install.sh
 ```
 
-### What gets installed
+Or install from the repository:
 
-| File | Location | Purpose |
-|------|----------|---------|
-| `ccu-ingest.sh` | `~/.claude/cache/` | Full project ingestion with line numbers |
-| `smart-read.sh` | `~/.claude/cache/` | Smart file reader (size-based routing) |
-| `quantum-read.sh` | `~/.claude/cache/` | Parallel chunk reader for huge files |
-| `cache-startup.sh` | `~/.claude/cache/` | RAM disk cache manager |
-| `cache-live.sh` | `~/.claude/cache/` | Live-sync cache with file watching |
-| `smart-read-interceptor.sh` | `~/.claude/hooks/` | Read tool hook (disabled in v2) |
-
-## Configuration
-
-### CLAUDE.md snippet
-
-Add this to your project or global CLAUDE.md to activate the one-read-one-write workflow. See [CLAUDE.md](CLAUDE.md) for the full snippet.
-
-```markdown
-## CCU: One-Read-One-Write Protocol
-
-At session start, CCU ingests the full project into context with line numbers.
-After ingestion, every file is in your context as `path:linenum: content`.
-
-Rules:
-- DO NOT re-read files that were ingested. They are already in your context window.
-- DO NOT use grep/search tools on the project. Search your context instead.
-- EDIT DIRECTLY using the line numbers from ingestion (e.g., old_lines: "45-52").
-- Files that were skipped (too large or over budget) can still be read normally.
-- One read (at session start) + one write (per edit). No extra reads ever.
+```bash
+curl -fsSL https://raw.githubusercontent.com/krushr1/claude-code-unlimited/main/install.sh | bash
 ```
 
-### Hooks setup
+The installer puts the scripts in `~/.claude/ccu`, safely adds a `SessionStart`
+hook to `~/.claude/settings.json`, and makes a timestamped backup if it changes
+an existing settings file. The hook applies to all of your projects. It invokes
+the ingest script, and Claude Code adds its plain-text output to the session
+context. See the [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks)
+for details.
 
-**Auto-ingest on session start** (recommended):
+If you prefer to add the hook yourself, merge this entry into your settings
+file's existing `hooks` object (do not replace other hooks):
+
 ```json
 {
   "hooks": {
     "SessionStart": [
       {
-        "type": "command",
-        "command": "~/.claude/cache/ccu-ingest.sh"
-      }
-    ]
-  }
-}
-```
-
-**Read interceptor** (disabled by default in v2, useful for smaller context models):
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Read",
         "hooks": [
           {
             "type": "command",
-            "command": "~/.claude/hooks/smart-read-interceptor.sh"
+            "command": "bash \"$HOME/.claude/ccu/ccu-ingest.sh\""
           }
         ]
       }
@@ -159,61 +55,79 @@ Rules:
 }
 ```
 
-### Environment variables
+Start or resume Claude Code from a git project to run the hook. To ingest
+manually, run `~/.claude/ccu/ccu-ingest.sh` from inside the project.
+
+## What gets loaded
+
+The ingest script:
+
+1. Gets files from `git ls-files`, so untracked and ignored files are not read.
+2. Skips common dependency/build directories and binary/media/archive formats.
+3. Places root instructions, readmes, manifests, and common entry points first;
+   recently changed tracked files follow, then the remaining tracked files.
+4. Prefixes each source line with its relative path and original line number.
+5. Stops before the estimated token budget is exceeded and records omitted
+   paths in a per-project report.
+
+The context output is also saved at
+`~/.claude/cache/ccu/<project>-<id>/context.txt`. Omitted file paths are listed
+in the sibling `skipped-files.txt`; successfully loaded paths are in
+`ingested-files.txt`. Token counts are estimates based on bytes and line-prefix
+overhead, not model tokenizer measurements.
+
+The line references describe the files as they were when ingestion ran. If
+Claude edits a file, or if it changes during the session, read its current
+contents before making a subsequent edit to that file.
+
+## Configuration
+
+Set these environment variables before starting Claude Code or running the
+script:
 
 | Variable | Default | Description |
-|----------|---------|-------------|
-| `CCU_MAX_TOKENS` | `800000` | Total token budget for ingestion |
-| `CCU_MAX_FILE_TOKENS` | `800000` | Per-file token limit |
+| --- | ---: | --- |
+| `CCU_MAX_TOKENS` | `800000` | Approximate budget for source content; metadata and omitted-path reporting are reserved separately. |
+| `CCU_MAX_FILE_TOKENS` | `200000` | Skip an individual file above this estimate. |
+| `CCU_RECENT_DAYS` | `30` | How far back to prioritize changed files. |
+| `CCU_CACHE_ROOT` | `~/.claude/cache/ccu` | Root directory for per-project cache files. |
+| `CCU_CACHE_DIR` | unset | Override the cache directory for this invocation. |
 
-Set lower values if you're on a smaller context model (e.g., `200000` for 200k context).
-
-## Caching (optional)
-
-The RAM disk cache is independent of ingestion. It pre-copies project files to a RAM volume for faster access by other tools.
+Example:
 
 ```bash
-# Create RAM disk and pre-cache project files
-~/.claude/cache/cache-startup.sh start
-
-# Or use live mode with file watching
-~/.claude/cache/cache-live.sh start
-
-# Check cache stats
-~/.claude/cache/cache-startup.sh stats
+CCU_MAX_TOKENS=150000 CCU_MAX_FILE_TOKENS=50000 \
+  ~/.claude/ccu/ccu-ingest.sh
 ```
 
-Cache location: `/Volumes/ClaudeCache` (macOS). Created automatically, no sudo needed.
+## Helper scripts
 
-## v1 vs v2
+### Smart read
 
-| | v1 | v2 |
-|---|---|---|
-| **Problem** | 25k token Read limit | Wasted tool calls re-reading files |
-| **Solution** | Chunk + intercept | Ingest everything once |
-| **Context model** | Any | 1M token (Opus/Sonnet) |
-| **Read interceptor** | Active (blocks large reads) | Disabled (no limit needed) |
-| **Key file** | `smart-read.sh` | `ccu-ingest.sh` |
-| **Workflow** | Read → chunk → read again → edit | Ingest → edit directly |
+Print a file or a selected range with line numbers, or find literal text with
+surrounding context:
 
-To use v1 behavior on smaller context models, remove `exit 0` from line 3 of `hooks/smart-read-interceptor.sh`.
+```bash
+~/.claude/ccu/smart-read.sh src/server.ts
+~/.claude/ccu/smart-read.sh --start 40 --end 90 src/server.ts
+~/.claude/ccu/smart-read.sh --match 'createServer' --context 8 src/server.ts
+```
 
-## Requirements
+### Optional context cache management
 
-### macOS
-- `jq` for JSON processing: `brew install jq`
-- `fswatch` for live cache mode: `brew install fswatch`
-- `ripgrep` for fast search (optional): `brew install ripgrep`
+The cache keeps the most recent ingest output and the loaded/omitted file lists
+for each project. Manage the current project's cache with:
 
-### Linux
-- `jq`: `apt install jq`
-- `inotify-tools` for live mode: `apt install inotify-tools`
-- `ripgrep` (optional): `apt install ripgrep`
+```bash
+~/.claude/ccu/cache-startup.sh status
+~/.claude/ccu/cache-startup.sh path
+~/.claude/ccu/cache-startup.sh clear
+```
 
-## License
+## Development checks
 
-MIT License - See [LICENSE](LICENSE) file for details.
+Run the focused cross-platform shell tests with:
 
-## Credits
-
-Created by [krushr](https://github.com/krushr1) with Claude.
+```bash
+./tests/run.sh
+```

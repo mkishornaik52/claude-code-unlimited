@@ -1,53 +1,102 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -o pipefail
 
-# Claude Code Unlimited - Smart Read v2.0
-# Intelligently chooses read method based on file size
-# Bypasses Claude Code's 25k token limit with quantum processing
+usage() {
+    cat >&2 <<'EOF'
+Usage: smart-read.sh [--start LINE] [--end LINE] [--match TEXT] [--context LINES] FILE
 
-FILE="$1"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Print a file with stable source line numbers, or show context around literal matches.
+With no options, the whole file is printed.
+EOF
+}
 
-if [ ! -f "$FILE" ]; then
-    echo "❌ Error: File not found: $FILE"
-    exit 1
+start_line=""
+end_line=""
+match_text=""
+context_lines=3
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --start)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            start_line="$2"
+            shift 2
+            ;;
+        --end)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            end_line="$2"
+            shift 2
+            ;;
+        --match)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            match_text="$2"
+            shift 2
+            ;;
+        --context)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            context_lines="$2"
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            usage
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "Expected one existing file." >&2
+    usage
+    exit 2
 fi
 
-# Get file stats
-FILE_SIZE=$(stat -f%z "$FILE" 2>/dev/null || stat -c%s "$FILE" 2>/dev/null)
-FILE_LINES=$(wc -l < "$FILE")
-
-# Estimate tokens (approximate: 1 token ≈ 4 chars)
-ESTIMATED_TOKENS=$((FILE_SIZE / 4))
-
-echo "📊 File Analysis:"
-echo "   Path: $FILE"
-echo "   Size: $(numfmt --to=iec-i --suffix=B $FILE_SIZE 2>/dev/null || echo "$FILE_SIZE bytes")"
-echo "   Lines: $FILE_LINES"
-echo "   Est. Tokens: ~$ESTIMATED_TOKENS"
-echo "   Method: Smart routing enabled"
-echo ""
-
-# Smart routing based on file size
-if [ $ESTIMATED_TOKENS -lt 20000 ]; then
-    echo "✅ Small file - Direct read"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    cat "$FILE"
-elif [ $ESTIMATED_TOKENS -lt 100000 ]; then
-    echo "⚡ Medium file - Smart quantum read"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    if [ -f "$SCRIPT_DIR/quantum-read.sh" ]; then
-        bash "$SCRIPT_DIR/quantum-read.sh" "$FILE" "smart"
-    else
-        echo "⚠️ Quantum reader not found, showing first 500 lines"
-        head -500 "$FILE"
-    fi
-else
-    echo "🚀 Large file - Full parallel quantum read"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    if [ -f "$SCRIPT_DIR/quantum-read.sh" ]; then
-        bash "$SCRIPT_DIR/quantum-read.sh" "$FILE" "full"
-    else
-        echo "⚠️ Quantum reader not found, showing first 1000 lines"
-        head -1000 "$FILE"
-    fi
+file="$1"
+for value in "$start_line" "$end_line" "$context_lines"; do
+    [ -z "$value" ] && continue
+    case "$value" in
+        *[!0-9]*)
+            echo "Line numbers and context must be non-negative integers." >&2
+            exit 2
+            ;;
+    esac
+done
+if [ -n "$start_line" ] && [ "$start_line" -lt 1 ]; then
+    echo "--start must be at least 1." >&2
+    exit 2
 fi
+if [ -n "$end_line" ] && [ "$end_line" -lt 1 ]; then
+    echo "--end must be at least 1." >&2
+    exit 2
+fi
+if [ -n "$start_line" ] && [ -n "$end_line" ] && [ "$end_line" -lt "$start_line" ]; then
+    echo "--end must not be before --start." >&2
+    exit 2
+fi
+
+if [ -n "$match_text" ]; then
+    grep -n -F -C "$context_lines" -- "$match_text" "$file"
+    result=$?
+    if [ "$result" -eq 1 ]; then
+        echo "No literal matches found." >&2
+        exit 1
+    fi
+    exit "$result"
+fi
+
+awk -v start="${start_line:-1}" -v end="${end_line:-0}" '
+    NR >= start && (end == 0 || NR <= end) {
+        printf "%d: %s\n", NR, $0
+    }
+' "$file"
