@@ -113,16 +113,33 @@ surrounding context:
 ~/.claude/ccu/smart-read.sh --match 'createServer' --context 8 src/server.ts
 ```
 
-### Optional context cache management
+### Optional file cache
 
-The cache keeps the most recent ingest output and the loaded/omitted file lists
-for each project. Manage the current project's cache with:
+The file cache copies eligible, git-tracked text files to a project-specific
+directory outside the worktree. It skips untracked files, binaries, symlinks,
+and the same common vendor/build paths as ingestion. It uses ordinary disk
+storage under `~/.cache/ccu` by default; it does not allocate a RAM disk.
 
 ```bash
-~/.claude/ccu/cache-startup.sh status
-~/.claude/ccu/cache-startup.sh path
-~/.claude/ccu/cache-startup.sh clear
+# Initial cache / refresh
+~/.claude/ccu/cache-startup.sh start
+
+# Cache size and file count
+~/.claude/ccu/cache-startup.sh stats
+
+# Optional live sync
+~/.claude/ccu/cache-live.sh start
 ```
+
+`cache-startup.sh` also supports `sync`, `status`, `path`, `read FILE`, and
+`clear`. `cache-live.sh` supports `status` and `stop`. Live sync needs
+`fswatch` (macOS or Linux) or `inotifywait` (Linux); it prints installation
+guidance if neither is installed. It watches project changes and refreshes the
+tracked-file cache. Stopping the watcher leaves the cache in place; use
+`cache-startup.sh clear` to remove this project's cache.
+
+Set `CCU_FILE_CACHE_ROOT` to change the cache root. The optional file cache is
+independent from the SessionStart context cache controlled by `CCU_CACHE_ROOT`.
 
 ## Development checks
 

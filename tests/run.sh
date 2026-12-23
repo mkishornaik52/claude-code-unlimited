@@ -3,7 +3,15 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/ccu-tests.XXXXXX")"
-trap 'rm -rf "$tmp_root"' EXIT HUP INT TERM
+live_project=""
+cleanup() {
+    if [ -n "$live_project" ]; then
+        HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+            CLAUDE_PROJECT_DIR="$live_project" "$repo_root/cache-live.sh" stop >/dev/null 2>&1 || true
+    fi
+    rm -rf "$tmp_root"
+}
+trap cleanup EXIT HUP INT TERM
 
 project="$tmp_root/project"
 home="$tmp_root/home"
@@ -58,13 +66,6 @@ grep -q 'src/recent.js:1: export const recent' "$context_file"
 ! grep -q 'image.png' "$context_file"
 ! grep -q 'untracked.js' "$context_file"
 test "$output" = "$(cat "$context_file")"
-reported_cache="$(HOME="$home" CCU_CACHE_ROOT="$cache" \
-    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" path)"
-test "$reported_cache" = "$(dirname "$context_file")"
-cache_status="$(HOME="$home" CCU_CACHE_ROOT="$cache" \
-    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" status)"
-printf '%s\n' "$cache_status" | grep -q 'Loaded files: 4'
-
 readme_line="$(grep -n -m1 '^--- README.md ' "$context_file" | cut -d: -f1)"
 recent_line="$(grep -n -m1 '^--- src/recent.js ' "$context_file" | cut -d: -f1)"
 old_line="$(grep -n -m1 '^--- src/old.js ' "$context_file" | cut -d: -f1)"
@@ -83,6 +84,62 @@ test -f "$tmp_root/budget-cache/skipped-files.txt"
 grep -q 'Omitted [1-9][0-9]* files' "$tmp_root/budget-cache/context.txt"
 grep -q 'src/old.js' "$tmp_root/budget-cache/skipped-files.txt"
 test "$budget_output" = "$(cat "$tmp_root/budget-cache/context.txt")"
+
+file_cache_root="$tmp_root/file-cache"
+if HOME="$home" CCU_FILE_CACHE_ROOT="$project/.ccu-cache" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" path >/dev/null 2>&1; then
+    echo "File cache must reject a location inside the worktree." >&2
+    exit 1
+fi
+test ! -e "$project/.ccu-cache"
+reported_cache="$(HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" path)"
+test "$reported_cache" = "$file_cache_root/project-$(printf '%s' "$project" | cksum | awk '{print $1}')"
+HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" start
+test "$(cat "$reported_cache/files/src/main.js")" = "$(cat "$project/src/main.js")"
+test ! -e "$reported_cache/files/vendor/dependency.js"
+test ! -e "$reported_cache/files/image.png"
+test ! -e "$reported_cache/files/untracked.js"
+cache_status="$(HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" stats)"
+printf '%s\n' "$cache_status" | grep -q 'Cached files: 4'
+echo "export const recent = false;" > "$project/src/recent.js"
+HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" sync >/dev/null
+cached_read="$(HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" read src/recent.js)"
+test "$cached_read" = 'export const recent = false;'
+git -C "$project" rm -q src/old.js
+git -C "$project" commit -qm "Remove old source"
+HOME="$home" CCU_FILE_CACHE_ROOT="$file_cache_root" \
+    CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" sync >/dev/null
+test ! -e "$reported_cache/files/src/old.js"
+
+if command -v fswatch >/dev/null 2>&1 || command -v inotifywait >/dev/null 2>&1; then
+    live_project="$project"
+    HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+        CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-live.sh" start
+    live_status="$(HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+        CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-live.sh" status)"
+    printf '%s\n' "$live_status" | grep -q 'watcher is running'
+    echo "export const recent = 'live';" > "$project/src/recent.js"
+    live_cache_dir="$(HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+        CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" path)"
+    attempt=0
+    while [ "$attempt" -lt 50 ] &&
+        ! grep -q "recent = 'live'" "$live_cache_dir/files/src/recent.js" 2>/dev/null; do
+        sleep 0.1
+        attempt=$((attempt + 1))
+    done
+    grep -q "recent = 'live'" "$live_cache_dir/files/src/recent.js"
+    HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+        CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-startup.sh" clear
+    live_status="$(HOME="$home" CCU_FILE_CACHE_ROOT="$tmp_root/live-cache" \
+        CLAUDE_PROJECT_DIR="$project" "$repo_root/cache-live.sh" status)"
+    printf '%s\n' "$live_status" | grep -q 'watcher is not running'
+    live_project=""
+fi
 
 read_output="$("$repo_root/smart-read.sh" --start 2 --end 2 "$project/src/main.js")"
 test "$read_output" = '2:   return true;'
@@ -134,5 +191,7 @@ assert len(groups) == 1, groups
 assert groups[0]["hooks"][0]["command"].endswith("'" + sys.argv[2] + "'")
 assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "existing"
 PY
+test -x "$install_home/.claude/ccu/cache-live.sh"
+test -f "$install_home/.claude/ccu/ccu-file-filter.sh"
 
 echo "All CCU shell tests passed."
